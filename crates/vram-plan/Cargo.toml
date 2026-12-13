@@ -1,0 +1,15 @@
+[package]
+name = "vram-plan"
+description = "Local-LLM VRAM planner: recommended --n-gpu-layers, per-layer memory breakdown and llama-server command"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gguf-meta = { path = "../gguf-meta" }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
