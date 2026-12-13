@@ -23,7 +23,7 @@
 - Hugging Face: gizli/gated depolar yok; ilk istek yavaş olabilir; chunk büyütme stratejisi basit (2→8 MiB).
 - Otomatik tarayıcı testi (Playwright) depoda yok; uçtan uca test elle yazılmış CDP betiğiyle, repo dışında yapıldı.
 - `web/src/wasm/` üretilmiş çıktı olarak commit'li (Rust'sız `pnpm build` için); Rust değişince `scripts/build-wasm.sh` ile yenilenmeli.
-- GitHub Actions CI: Rust işi yeşil; WASM + web işinin sonucu için Actions sekmesine bakın (aşağıdaki not).
+- GitHub Actions CI: `36a4f9f` üzerinde iki iş de yeşil (Rust: fmt+clippy+test; WASM+web: wasm-bindgen CLI kurulumu → build-wasm → lint → build).
 
 ## Sonraki 3 adım
 
