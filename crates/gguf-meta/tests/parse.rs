@@ -26,7 +26,7 @@ fn v3_llama_ayristirilir() {
         bytes.len(),
         "veri, dolgulu başlığın hemen ardından başlar"
     );
-    assert!(file.header_end <= file.data_offset && file.data_offset % 32 == 0);
+    assert!(file.header_end <= file.data_offset && file.data_offset.is_multiple_of(32));
     // Veri bölgesi yazılmadığı için "dosya eksik" uyarısı beklenir.
     assert!(file.warnings.iter().any(|w| w.contains("dosya sınırının")));
 }

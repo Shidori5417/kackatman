@@ -197,7 +197,7 @@ impl GgmlType {
     /// bölünmüyorsa `None` (ggml böyle bir tensörü reddeder).
     pub fn tensor_bytes(self, row_len: u64, n_elements: u64) -> Option<u64> {
         let (be, bb) = self.block_layout();
-        if row_len % be != 0 {
+        if !row_len.is_multiple_of(be) {
             return None;
         }
         (n_elements / be).checked_mul(bb)

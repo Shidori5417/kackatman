@@ -643,7 +643,7 @@ impl Parser {
         let misaligned = self
             .tensors
             .iter()
-            .filter(|t| t.offset % alignment != 0)
+            .filter(|t| !t.offset.is_multiple_of(alignment))
             .count();
         if misaligned > 0 {
             warnings.push(format!(
