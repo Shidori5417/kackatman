@@ -59,6 +59,8 @@ jobs:
         working-directory: web
       - run: pnpm lint
         working-directory: web
+      - run: pnpm test
+        working-directory: web
       - run: pnpm build
         working-directory: web
       - uses: actions/upload-artifact@v4

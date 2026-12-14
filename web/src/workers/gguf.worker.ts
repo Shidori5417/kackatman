@@ -25,10 +25,18 @@ const ctx = self as unknown as {
 let ready: Promise<unknown> | null = null;
 let session: GgufSession | null = null;
 let modelPath = "model.gguf";
+let analysisGen = 0;
+let activeAbort: AbortController | null = null;
 
 function ensureReady() {
   ready ??= init();
   return ready;
+}
+
+class SupersededError extends Error {
+  constructor() {
+    super("Analiz daha yeni bir istek tarafından iptal edildi.");
+  }
 }
 
 interface Reader extends RangeReader {
@@ -38,6 +46,7 @@ interface Reader extends RangeReader {
 /** Ayrıştırıcı sürücüsü: ihtiyaç duyulan aralıkları okuyup `advance`'a besler. */
 async function drive(
   id: number,
+  gen: number,
   reader: Reader,
   baseChunk: number,
 ): Promise<{ s: GgufSession; bytesRead: number; requests: number }> {
@@ -47,31 +56,43 @@ async function drive(
   let bytesRead = 0;
   let requests = 0;
   let chunk = baseChunk;
-  for (;;) {
-    const r = JSON.parse(s.advance(start, win)) as
-      | { status: "done" }
-      | { status: "need"; offset: number; len: number };
-    if (r.status === "done") break;
-    const want = Math.min(reader.size - r.offset, Math.max(r.len, chunk));
-    win = await reader.read(r.offset, want);
-    if (win.length < r.len) throw new Error("Beklenenden kısa veri okundu; dosya okunamıyor.");
-    start = r.offset;
-    bytesRead += win.length;
-    requests += 1;
-    chunk = Math.min(chunk * 2, MAX_CHUNK);
-    ctx.postMessage({ id, type: "progress", bytesRead, requests });
+  try {
+    for (;;) {
+      if (gen !== analysisGen) throw new SupersededError();
+      const r = JSON.parse(s.advance(start, win)) as
+        | { status: "done" }
+        | { status: "need"; offset: number; len: number };
+      if (r.status === "done") break;
+      const want = Math.min(reader.size - r.offset, Math.max(r.len, chunk));
+      win = await reader.read(r.offset, want);
+      if (gen !== analysisGen) throw new SupersededError();
+      if (win.length < r.len) throw new Error("Beklenenden kısa veri okundu; dosya okunamıyor.");
+      start = r.offset;
+      bytesRead += win.length;
+      requests += 1;
+      chunk = Math.min(chunk * 2, MAX_CHUNK);
+      ctx.postMessage({ id, type: "progress", bytesRead, requests });
+    }
+    return { s, bytesRead, requests };
+  } catch (e) {
+    s.free();
+    throw e;
   }
-  return { s, bytesRead, requests };
 }
 
 async function finish(
   id: number,
+  gen: number,
   reader: Reader,
   baseChunk: number,
   path: string,
   t0: number,
 ): Promise<void> {
-  const { s, bytesRead, requests } = await drive(id, reader, baseChunk);
+  const { s, bytesRead, requests } = await drive(id, gen, reader, baseChunk);
+  if (gen !== analysisGen) {
+    s.free();
+    throw new SupersededError();
+  }
   session?.free();
   session = s;
   modelPath = path;
@@ -88,8 +109,21 @@ async function finish(
 
 ctx.onmessage = async (ev) => {
   const msg = ev.data;
+  const isAnalysis = msg.type === "analyzeFile" || msg.type === "analyzeHf" || msg.type === "sample";
+  let gen = 0;
+  let controller: AbortController | null = null;
+  if (isAnalysis) {
+    // Yeni analiz geldiğinde eskisini hemen geçersiz kıl ve ağ isteğini iptal et.
+    gen = ++analysisGen;
+    activeAbort?.abort();
+    controller = new AbortController();
+    activeAbort = controller;
+  }
   try {
     await ensureReady();
+    if (isAnalysis && gen !== analysisGen) {
+      throw new SupersededError();
+    }
     switch (msg.type) {
       case "init": {
         ctx.postMessage({
@@ -110,7 +144,7 @@ ctx.onmessage = async (ev) => {
           read: async (offset, len) =>
             new Uint8Array(await file.slice(offset, offset + len).arrayBuffer()),
         };
-        await finish(msg.id, reader, MIB, file.name, t0);
+        await finish(msg.id, gen, reader, MIB, file.name, t0);
         break;
       }
       case "analyzeHf": {
@@ -118,9 +152,11 @@ ctx.onmessage = async (ev) => {
         const hf = await openHfReader(
           { repo: msg.repo, revision: msg.revision, path: msg.path },
           2 * MIB,
+          controller?.signal,
         );
+        if (gen !== analysisGen) throw new SupersededError();
         const name = msg.path.split("/").pop() ?? msg.path;
-        await finish(msg.id, { ...hf, kind: "huggingface" }, 2 * MIB, name, t0);
+        await finish(msg.id, gen, { ...hf, kind: "huggingface" }, 2 * MIB, name, t0);
         break;
       }
       case "sample": {
@@ -133,7 +169,7 @@ ctx.onmessage = async (ev) => {
           // Örnek: yalnızca başlık bellekte var; veri bölgesi hiç istenmez.
           read: async (offset, len) => bytes.slice(offset, Math.min(offset + len, bytes.length)),
         };
-        await finish(msg.id, reader, MIB, "ornek-llama-8b-q4_k_m.gguf", t0);
+        await finish(msg.id, gen, reader, MIB, "ornek-llama-8b-q4_k_m.gguf", t0);
         break;
       }
       case "plan": {
@@ -149,5 +185,9 @@ ctx.onmessage = async (ev) => {
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     ctx.postMessage({ id: msg.id, type: "error", message });
+  } finally {
+    if (controller && activeAbort === controller) {
+      activeAbort = null;
+    }
   }
 };

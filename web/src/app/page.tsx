@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Analyzer } from "@/lib/analyzer";
 import type { AnalysisResult, GpuPreset, Plan, PlanInput } from "@/lib/types";
 import { formatBytes } from "@/lib/format";
+import { LatestRequestGate } from "@/lib/requestOrder";
+import { formatPlanQuery, parsePlanQuery } from "@/lib/urlState";
 import { Dropzone } from "@/components/Dropzone";
 import { LayerChart } from "@/components/LayerChart";
 import { Overview } from "@/components/Overview";
@@ -15,6 +17,9 @@ const DEFAULT_PRESET = "arc-a750-8";
 
 export default function Home() {
   const analyzerRef = useRef<Analyzer | null>(null);
+  const gateRef = useRef<LatestRequestGate | null>(null);
+  const defaultsRef = useRef<PlanInput | null>(null);
+  const defaultPresetRef = useRef(DEFAULT_PRESET);
   const [presets, setPresets] = useState<GpuPreset[]>([]);
   const [presetId, setPresetId] = useState(DEFAULT_PRESET);
   const [input, setInput] = useState<PlanInput | null>(null);
@@ -34,8 +39,12 @@ export default function Home() {
       .then(({ presets, defaults }) => {
         setPresets(presets);
         const p = presets.find((x) => x.id === DEFAULT_PRESET) ?? presets[0];
-        setPresetId(p.id);
-        setInput({ ...defaults, vram_mib: p.vram_mib });
+        const fallbackId = p ? p.id : DEFAULT_PRESET;
+        defaultsRef.current = defaults;
+        defaultPresetRef.current = fallbackId;
+        const initial = parsePlanQuery(window.location.search, presets, defaults, fallbackId);
+        setPresetId(initial.presetId);
+        setInput(initial.input);
       })
       .catch((e: Error) => setEngineError(`WASM motoru başlatılamadı: ${e.message}`));
     return () => {
@@ -43,6 +52,16 @@ export default function Home() {
       analyzerRef.current = null;
     };
   }, []);
+
+  // Seçilen GPU/bağlam/KV ayarlarını paylaşılabilir bağlantı için URL'e yansıt.
+  useEffect(() => {
+    const defaults = defaultsRef.current;
+    if (!input || !defaults) return;
+    const nextSearch = formatPlanQuery(presetId, input, defaults, defaultPresetRef.current);
+    if (nextSearch === window.location.search) return;
+    const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
+    window.history.replaceState(null, "", nextUrl);
+  }, [presetId, input]);
 
   // Girdi veya model değişince planı yeniden hesapla (WASM'de mikrosaniyeler sürer).
   useEffect(() => {
@@ -63,29 +82,44 @@ export default function Home() {
     };
   }, [result, input]);
 
-  const run = useCallback(async (task: (a: Analyzer) => Promise<AnalysisResult>) => {
-    const a = analyzerRef.current;
-    if (!a) return;
-    setBusy(true);
-    setError(null);
-    setProgress("Başlık okunuyor…");
-    try {
-      const r = await task(a);
-      setPlan(null);
-      setCommand(null);
-      setResult(r);
-    } catch (e) {
-      setResult(null);
-      setPlan(null);
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      setProgress(null);
-    }
-  }, []);
-
-  const onProgress = (bytes: number, requests: number) =>
-    setProgress(`Başlık okunuyor… ${formatBytes(bytes)} (${requests} okuma)`);
+  const run = useCallback(
+    async (task: (a: Analyzer, onProgress: (bytes: number, requests: number) => void) => Promise<AnalysisResult>) => {
+      const a = analyzerRef.current;
+      if (!a) return;
+      gateRef.current ??= new LatestRequestGate();
+      await gateRef.current.run(
+        (isCurrent) =>
+          task(a, (bytes, requests) => {
+            if (isCurrent()) {
+              setProgress(`Başlık okunuyor… ${formatBytes(bytes)} (${requests} okuma)`);
+            }
+          }),
+        {
+          onStart: () => {
+            setBusy(true);
+            setError(null);
+            setProgress("Başlık okunuyor…");
+          },
+          onSuccess: (r) => {
+            setPlan(null);
+            setCommand(null);
+            setResult(r);
+          },
+          onError: (e) => {
+            setResult(null);
+            setPlan(null);
+            setCommand(null);
+            setError(e instanceof Error ? e.message : String(e));
+          },
+          onFinish: () => {
+            setBusy(false);
+            setProgress(null);
+          },
+        },
+      );
+    },
+    [],
+  );
 
   const patchInput = (patch: Partial<PlanInput>) => setInput((cur) => (cur ? { ...cur, ...patch } : cur));
 
@@ -111,9 +145,9 @@ export default function Home() {
 
       <Dropzone
         busy={busy || !input}
-        onFile={(f) => run((a) => a.analyzeFile(f, onProgress))}
+        onFile={(f) => run((a, onProgress) => a.analyzeFile(f, onProgress))}
         onSample={() => run((a) => a.analyzeSample())}
-        onHf={(repo, rev, path) => run((a) => a.analyzeHf(repo, rev, path, onProgress))}
+        onHf={(repo, rev, path) => run((a, onProgress) => a.analyzeHf(repo, rev, path, onProgress))}
       />
 
       {busy ? <Notice kind="info">{progress}</Notice> : null}

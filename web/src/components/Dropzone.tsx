@@ -23,6 +23,7 @@ export function Dropzone({ busy, onFile, onSample, onHf }: Props) {
     `rounded-md px-3 py-1.5 text-sm font-medium ${active ? "bg-accent text-accentfg" : "text-muted hover:text-fg"}`;
 
   async function listFiles() {
+    if (busy) return;
     const parsed = parseHfInput(repo, "x.gguf");
     if (typeof parsed === "string") {
       setHfError(parsed);
@@ -35,6 +36,7 @@ export function Dropzone({ busy, onFile, onSample, onHf }: Props) {
 
   function submitHf(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     const parsed = parseHfInput(repo, path);
     if (typeof parsed === "string") {
       setHfError(parsed);
@@ -67,12 +69,13 @@ export function Dropzone({ busy, onFile, onSample, onHf }: Props) {
         <div
           onDragOver={(e) => {
             e.preventDefault();
-            setOver(true);
+            if (!busy) setOver(true);
           }}
           onDragLeave={() => setOver(false)}
           onDrop={(e) => {
             e.preventDefault();
             setOver(false);
+            if (busy) return;
             const f = e.dataTransfer.files?.[0];
             if (f) onFile(f);
           }}
@@ -99,7 +102,7 @@ export function Dropzone({ busy, onFile, onSample, onHf }: Props) {
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) onFile(f);
+              if (!busy && f) onFile(f);
               e.target.value = "";
             }}
           />
