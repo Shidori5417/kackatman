@@ -25,7 +25,12 @@ export function parseHfInput(repoInput: string, fileInput: string): HfRef | stri
     if (!HF_HOSTS.has(url.hostname)) {
       return "Yalnızca huggingface.co adresleri desteklenir.";
     }
-    const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    let parts: string[];
+    try {
+      parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    } catch {
+      return "Geçersiz URL.";
+    }
     if (parts.length < 2) return "URL'de sahip/depo adı bulunamadı.";
     repoText = `${parts[0]}/${parts[1]}`;
     if ((parts[2] === "blob" || parts[2] === "resolve") && parts.length >= 5) {
